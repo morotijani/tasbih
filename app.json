@@ -6,14 +6,19 @@
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "automatic",
-    "backgroundColor": "#FAF5EE",
+    "backgroundColor": "#F9F4EE",
+    "splash": {
+      "image": "./assets/splash-icon.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#F9F4EE"
+    },
     "ios": {
       "supportsTablet": true,
       "bundleIdentifier": "com.tasbih.misbaha"
     },
     "android": {
       "adaptiveIcon": {
-        "backgroundColor": "#FAF5EE",
+        "backgroundColor": "#140B06",
         "foregroundImage": "./assets/android-icon-foreground.png",
         "backgroundImage": "./assets/android-icon-background.png",
         "monochromeImage": "./assets/android-icon-monochrome.png"
@@ -26,7 +31,21 @@
       "bundler": "metro"
     },
     "plugins": [
-      "expo-audio"
+      "expo-audio",
+      "./plugins/withFocusDnd",
+      [
+        "expo-splash-screen",
+        {
+          "image": "./assets/splash-logo.png",
+          "imageWidth": 220,
+          "resizeMode": "contain",
+          "backgroundColor": "#F9F4EE",
+          "dark": {
+            "image": "./assets/splash-logo.png",
+            "backgroundColor": "#140B06"
+          }
+        }
+      ]
     ]
   }
 }

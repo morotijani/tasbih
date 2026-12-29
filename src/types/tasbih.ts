@@ -38,6 +38,7 @@ export interface TasbihSettings {
   hapticsEnabled: boolean;
   hapticStrength: HapticStrength;
   tapToPull: boolean;
+  focusModeEnabled: boolean;
 }
 
 export interface DailyStats {

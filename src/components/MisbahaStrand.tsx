@@ -1,11 +1,10 @@
-import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { LayoutChangeEvent, StyleSheet, Text, View } from 'react-native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import Animated, {
   Easing,
   Extrapolation,
   interpolate,
-  runOnJS,
   useAnimatedStyle,
   useSharedValue,
   withSequence,
@@ -31,9 +30,6 @@ interface MisbahaStrandProps {
 }
 
 // Parametric curve positions along t in [0, 1] for our realistic draped misbaha
-// Upper waiting beads sit neatly stacked above the active bead;
-// Below the active bead is the exposed braided cord gap;
-// Lower stacked beads rest right above the wooden Imamah & golden silk tassel.
 const UPPER_SLOTS = [-0.04, 0.065, 0.17, 0.275, 0.38]; // 5 waiting beads above active
 const ACTIVE_T = 0.485;
 const LANDING_T = 0.675; // Where the active bead clacks into the lower stack
@@ -41,14 +37,11 @@ const LOWER_SLOTS = [0.675, 0.775, 0.87]; // 3 resting lower beads
 const IMAMAH_T = 0.895;
 
 // Visual drag distance in pixels corresponding to pulling the active bead across the cord gap
-const PULL_TRAVEL_PX = 108;
+const PULL_TRAVEL_PX = 104;
 
 /**
  * Determines whether a bead at 1-based beadNumber should render as a carved
  * fasilah marker/divider disc bead.
- * - In 99-bead mode: positions 33 and 66 (and multiples of 33) display as the
- *   unmistakable smaller carved wooden divider bead separating each 33-bead section!
- * - In 33-bead mode: every 33rd bead marks the loop boundary with the carved divider.
  */
 function getBeadKindForPosition(beadNumber: number, strandMode: StrandMode): BeadKind {
   if (beadNumber <= 0) return 'regular';
@@ -57,7 +50,6 @@ function getBeadKindForPosition(beadNumber: number, strandMode: StrandMode): Bea
     if (posIn99 === 33 || posIn99 === 66) return 'marker';
     return 'regular';
   }
-  // 33-bead mode: every 33rd bead is the distinctive divider/loop marker bead
   if (beadNumber % 33 === 0) return 'marker';
   return 'regular';
 }
@@ -82,7 +74,6 @@ export const MisbahaStrand: React.FC<MisbahaStrandProps> = ({
     }
   }, []);
 
-  // Responsive bead radius proportional to viewport so it looks hand-sized on phones & tablets
   const beadRadius = useMemo(() => {
     const base = Math.min(stageSize.width * 0.088, stageSize.height * 0.062);
     return Math.max(22, Math.min(31, Math.round(base)));
@@ -97,48 +88,56 @@ export const MisbahaStrand: React.FC<MisbahaStrandProps> = ({
   const impactFlash = useSharedValue(0); // subtle golden contact shimmer
   const tasselAngle = useSharedValue(0); // live pendulum swing of Imamah & silk tassel
   const undoPull = useSharedValue(0); // subtle upward resistance when pulling back to undo
-  const isAnimatingRef = useRef(false);
+
+  // Keep live props/callbacks in a ref so the GestureDetector instance stays 100% stable
+  // across bead increments (prevents RNGH v3 from detaching/re-attaching gestures mid-pull)
+  const latestRef = useRef({
+    count,
+    strandMode,
+    tapToPull,
+    disabled,
+    onPickupTick,
+    onBeadPulled,
+    onUndoBead,
+  });
+  latestRef.current = {
+    count,
+    strandMode,
+    tapToPull,
+    disabled,
+    onPickupTick,
+    onBeadPulled,
+    onUndoBead,
+  };
+
+  const commitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const swingDirRef = useRef(1);
   const hasTickedRef = useRef(false);
-  const prevCountRef = useRef(count);
+  const currentPullRef = useRef(0);
 
-  // Synchronize pull reset + upper-stack cascade on the exact frame `count` updates
-  // so every unique wood-grain bead transitions with zero 1-frame flicker!
-  useLayoutEffect(() => {
-    const prev = prevCountRef.current;
-    prevCountRef.current = count;
-    if (count > prev) {
-      pullProgress.value = 0;
-      cascadeSlide.value = -1;
-      cascadeSlide.value = withSpring(0, {
-        damping: 17,
-        stiffness: 235,
-        mass: 0.78,
-      });
-    } else if (count < prev) {
-      pullProgress.value = 0;
-      cascadeSlide.value = 0.65;
-      cascadeSlide.value = withSpring(0, {
-        damping: 18,
-        stiffness: 240,
-      });
-    }
-  }, [count, cascadeSlide, pullProgress]);
+  // Clean up any pending commit timer on unmount
+  useEffect(() => {
+    return () => {
+      if (commitTimerRef.current) {
+        clearTimeout(commitTimerRef.current);
+      }
+    };
+  }, []);
 
   // Subtle idle breathing sway on the golden tassel so the misbaha feels genuinely alive
   useEffect(() => {
     const id = setInterval(() => {
-      if (!isAnimatingRef.current) {
-        tasselAngle.value = withSpring(
-          (Math.random() - 0.5) * 1.4,
-          { damping: 8, stiffness: 28, mass: 1.4 }
-        );
+      if (!commitTimerRef.current && currentPullRef.current === 0) {
+        tasselAngle.value = withSpring((Math.random() - 0.5) * 1.4, {
+          damping: 8,
+          stiffness: 28,
+          mass: 1.4,
+        });
       }
     }, 4200);
     return () => clearInterval(id);
   }, [tasselAngle]);
 
-  // Precompute exact geometric points along the curved braided cord
   const geometry = useMemo(() => {
     const { width, height } = stageSize;
     const activePt = evaluateStrandCurve(ACTIVE_T, width, height);
@@ -147,8 +146,6 @@ export const MisbahaStrand: React.FC<MisbahaStrandProps> = ({
     const upperPts = UPPER_SLOTS.map((t) => evaluateStrandCurve(t, width, height));
     const lowerPts = LOWER_SLOTS.map((t) => evaluateStrandCurve(t, width, height));
     const cordPath = buildStrandSvgPath(width, height, -0.08, IMAMAH_T + 0.02, 48);
-
-    // Mid-curve sample for authentic curved trajectory interpolation
     const midPt = evaluateStrandCurve((ACTIVE_T + LANDING_T) * 0.5, width, height);
 
     return {
@@ -162,181 +159,183 @@ export const MisbahaStrand: React.FC<MisbahaStrandProps> = ({
     };
   }, [stageSize]);
 
-  // Trigger the full tactile commit sequence (clack sound, haptics, recoil, tassel pendulum, index shift)
+  // Execute the bead impact physics, audio/haptics, and state increment (pure JS, never stalls)
+  const finalizeBeadLanding = useCallback(
+    (velocityY: number) => {
+      commitTimerRef.current = null;
+      currentPullRef.current = 0;
+
+      const { count: liveCount, strandMode: liveStrand, disabled: liveDisabled, onBeadPulled: notifyPulled } =
+        latestRef.current;
+
+      if (liveDisabled) {
+        pullProgress.value = 0;
+        return;
+      }
+
+      const nextBeadNumber = liveCount + 1;
+      const wasMarker = getBeadKindForPosition(nextBeadNumber, liveStrand) === 'marker';
+
+      // 1. Fire audio + haptics + parent state increment at the exact moment of impact
+      notifyPulled(wasMarker);
+
+      // 2. Lower stack wooden compression recoil
+      impactCompression.value = withSequence(
+        withTiming(1, { duration: 42, easing: Easing.out(Easing.quad) }),
+        withSpring(0, { damping: 11, stiffness: 320, mass: 0.7 })
+      );
+
+      // 3. Subtle warm contact shimmer glint
+      impactFlash.value = withSequence(
+        withTiming(1, { duration: 35 }),
+        withTiming(0, { duration: 240, easing: Easing.out(Easing.quad) })
+      );
+
+      // 4. Lively weighted pendulum swing on the wooden Imamah & golden silk tassel
+      swingDirRef.current = -swingDirRef.current;
+      const impulseDeg =
+        (wasMarker ? 9.5 : 5.2 + Math.min(4.5, Math.abs(velocityY) / 280)) *
+        swingDirRef.current;
+
+      tasselAngle.value = withSequence(
+        withTiming(impulseDeg, { duration: 130, easing: Easing.out(Easing.quad) }),
+        withSpring(0, {
+          damping: 4.6,
+          stiffness: 42,
+          mass: 1.35,
+        })
+      );
+
+      // 5. Reset active bead and smoothly feed the next upper bead into thumb position
+      pullProgress.value = 0;
+      cascadeSlide.value = -1;
+      cascadeSlide.value = withSpring(0, {
+        damping: 17,
+        stiffness: 235,
+        mass: 0.78,
+      });
+    },
+    [cascadeSlide, impactCompression, impactFlash, pullProgress, tasselAngle]
+  );
+
+  // Trigger a smooth snap to the lower stack; re-entrant safe for rapid counting
   const commitBeadPull = useCallback(
     (velocityY = 0) => {
-      if (disabled || isAnimatingRef.current) return;
-      isAnimatingRef.current = true;
+      if (latestRef.current.disabled) return;
 
-      const nextBeadNumber = count + 1;
-      const wasMarker = getBeadKindForPosition(nextBeadNumber, strandMode) === 'marker';
+      // If a previous snap was still in its last few milliseconds, finalize it immediately
+      // so fast consecutive pulls or taps NEVER get dropped or stuck!
+      if (commitTimerRef.current) {
+        clearTimeout(commitTimerRef.current);
+        finalizeBeadLanding(velocityY);
+      }
 
-      // Fast flick snaps crisply in ~68ms; gentle tap glides naturally in ~115ms
-      const durationMs = velocityY > 550 ? 66 : velocityY > 220 ? 84 : 112;
+      const startProgress = currentPullRef.current;
+      const remaining = Math.max(0, 1 - startProgress);
 
-      const onLanded = () => {
-        // 1. Fire audio + haptics + parent state increment at the exact frame of contact!
-        onBeadPulled(wasMarker);
+      // If the user already pulled all the way down to the lower stack, clack immediately
+      if (remaining < 0.08) {
+        pullProgress.value = 1;
+        finalizeBeadLanding(velocityY);
+        return;
+      }
 
-        // 2. Lower stack wooden compression recoil
-        impactCompression.value = withSequence(
-          withTiming(1, { duration: 42, easing: Easing.out(Easing.quad) }),
-          withSpring(0, { damping: 11, stiffness: 320, mass: 0.7 })
-        );
+      const baseDuration = velocityY > 550 ? 64 : velocityY > 220 ? 82 : 108;
+      const durationMs = Math.max(36, Math.round(baseDuration * remaining));
 
-        // 3. Subtle warm contact shimmer glint
-        impactFlash.value = withSequence(
-          withTiming(1, { duration: 35 }),
-          withTiming(0, { duration: 240, easing: Easing.out(Easing.quad) })
-        );
+      pullProgress.value = withTiming(1, {
+        duration: durationMs,
+        easing: Easing.in(Easing.quad),
+      });
 
-        // 4. Lively weighted pendulum swing on the wooden Imamah & golden silk tassel!
-        swingDirRef.current = -swingDirRef.current;
-        const impulseDeg =
-          (wasMarker ? 9.5 : 5.2 + Math.min(4.5, Math.abs(velocityY) / 280)) *
-          swingDirRef.current;
-
-        tasselAngle.value = withSequence(
-          withTiming(impulseDeg, { duration: 130, easing: Easing.out(Easing.quad) }),
-          withSpring(0, {
-            damping: 4.6,
-            stiffness: 42,
-            mass: 1.35,
-          })
-        );
-
-        // 5. Unlock for next pull (pullProgress & cascadeSlide sync in useLayoutEffect on `count` update)
-        isAnimatingRef.current = false;
-      };
-
-      pullProgress.value = withTiming(
-        1,
-        { duration: durationMs, easing: Easing.in(Easing.quad) },
-        (finished) => {
-          if (finished) {
-            runOnJS(onLanded)();
-          } else {
-            runOnJS(() => {
-              isAnimatingRef.current = false;
-            })();
-          }
-        }
-      );
+      commitTimerRef.current = setTimeout(() => {
+        finalizeBeadLanding(velocityY);
+      }, durationMs);
     },
-    [
-      count,
-      disabled,
-      impactCompression,
-      impactFlash,
-      onBeadPulled,
-      pullProgress,
-      cascadeSlide,
-      strandMode,
-      tasselAngle,
-    ]
+    [finalizeBeadLanding, pullProgress]
   );
 
-  const triggerPickupSafe = useCallback(() => {
-    if (!hasTickedRef.current) {
-      hasTickedRef.current = true;
-      onPickupTick();
-    }
-  }, [onPickupTick]);
-
-  const resetTickFlag = useCallback(() => {
-    hasTickedRef.current = false;
-  }, []);
-
-  const handleUndoSafe = useCallback(() => {
-    if (count > 0 && !disabled) {
-      onUndoBead();
-      tasselAngle.value = withSequence(
-        withTiming(-4, { duration: 110 }),
-        withSpring(0, { damping: 6, stiffness: 55 })
-      );
-    }
-  }, [count, disabled, onUndoBead, tasselAngle]);
-
-  // Tactile Pan + Tap Gesture supporting natural thumb drag, quick flick, undo-up, and effortless tap
-  const panGesture = useMemo(
-    () =>
-      Gesture.Pan()
-        .enabled(!disabled)
-        .minDistance(6)
-        .onBegin(() => {
-          runOnJS(setIsGrabbed)(true);
-          runOnJS(resetTickFlag)();
-        })
-        .onUpdate((e) => {
-          if (e.translationY >= 0) {
-            undoPull.value = 0;
-            const p = Math.max(0, Math.min(1, e.translationY / PULL_TRAVEL_PX));
-            pullProgress.value = p;
-            if (p >= 0.32) {
-              runOnJS(triggerPickupSafe)();
-            }
-          } else {
-            // Gentle upward drag feedback for undo
-            pullProgress.value = 0;
-            undoPull.value = Math.max(-1, e.translationY / 72);
+  // Stable Gesture instance created ONCE (empty deps + .runOnJS(true))
+  // Guarantees RNGH v3 never tears down handlers between counts and works on iOS, Android & Web
+  const composedGesture = useMemo(() => {
+    const pan = Gesture.Pan()
+      .runOnJS(true)
+      .minDistance(7)
+      .onBegin(() => {
+        if (latestRef.current.disabled) return;
+        setIsGrabbed(true);
+        hasTickedRef.current = false;
+      })
+      .onUpdate((e) => {
+        if (latestRef.current.disabled) return;
+        if (e.translationY >= 0) {
+          undoPull.value = 0;
+          const p = Math.max(0, Math.min(1, e.translationY / PULL_TRAVEL_PX));
+          currentPullRef.current = p;
+          pullProgress.value = p;
+          if (p >= 0.32 && !hasTickedRef.current) {
+            hasTickedRef.current = true;
+            latestRef.current.onPickupTick();
           }
-        })
-        .onEnd((e) => {
-          runOnJS(setIsGrabbed)(false);
-          const p = pullProgress.value;
-          const shouldCommit =
-            p >= 0.46 || (e.velocityY > 360 && e.translationY > 14);
-          const shouldUndo = e.translationY < -56 && e.velocityY < -140;
+        } else {
+          currentPullRef.current = 0;
+          pullProgress.value = 0;
+          undoPull.value = Math.max(-1, e.translationY / 72);
+        }
+      })
+      .onEnd((e) => {
+        setIsGrabbed(false);
+        if (latestRef.current.disabled) return;
 
-          undoPull.value = withSpring(0, { damping: 16, stiffness: 260 });
+        const p = currentPullRef.current;
+        const shouldCommit =
+          p >= 0.44 || (e.velocityY > 340 && e.translationY > 12);
+        const shouldUndo = e.translationY < -56 && e.velocityY < -140;
 
-          if (shouldCommit) {
-            runOnJS(commitBeadPull)(e.velocityY);
-          } else if (shouldUndo) {
-            runOnJS(handleUndoSafe)();
-          } else {
-            // Release before threshold — bead springs back smoothly to resting spot
-            pullProgress.value = withSpring(0, {
-              damping: 15,
-              stiffness: 260,
-              mass: 0.8,
-            });
-          }
-        })
-        .onFinalize(() => {
-          runOnJS(setIsGrabbed)(false);
-        }),
-    [
-      commitBeadPull,
-      disabled,
-      handleUndoSafe,
-      pullProgress,
-      resetTickFlag,
-      triggerPickupSafe,
-      undoPull,
-    ]
-  );
+        undoPull.value = withSpring(0, { damping: 16, stiffness: 260 });
 
-  const tapGesture = useMemo(
-    () =>
-      Gesture.Tap()
-        .enabled(!disabled && tapToPull)
-        .maxDistance(14)
-        .onEnd(() => {
-          runOnJS(commitBeadPull)(420);
-        }),
-    [commitBeadPull, disabled, tapToPull]
-  );
+        if (shouldCommit) {
+          commitBeadPull(e.velocityY);
+        } else if (shouldUndo && latestRef.current.count > 0) {
+          currentPullRef.current = 0;
+          pullProgress.value = 0;
+          cascadeSlide.value = 0.65;
+          cascadeSlide.value = withSpring(0, { damping: 18, stiffness: 240 });
+          tasselAngle.value = withSequence(
+            withTiming(-4, { duration: 110 }),
+            withSpring(0, { damping: 6, stiffness: 55 })
+          );
+          latestRef.current.onUndoBead();
+        } else {
+          // Released before threshold — spring gently back up to resting spot
+          currentPullRef.current = 0;
+          pullProgress.value = withSpring(0, {
+            damping: 15,
+            stiffness: 260,
+            mass: 0.8,
+          });
+        }
+      })
+      .onFinalize(() => {
+        setIsGrabbed(false);
+      });
 
-  const composedGesture = useMemo(
-    () => Gesture.Race(panGesture, tapGesture),
-    [panGesture, tapGesture]
-  );
+    const tap = Gesture.Tap()
+      .runOnJS(true)
+      .maxDistance(14)
+      .onEnd((_e, success) => {
+        if (!success) return;
+        if (latestRef.current.disabled || !latestRef.current.tapToPull) return;
+        currentPullRef.current = 0;
+        commitBeadPull(420);
+      });
+
+    return Gesture.Exclusive(pan, tap);
+  }, [cascadeSlide, commitBeadPull, pullProgress, tasselAngle, undoPull]);
 
   // Active bead curved glide + thumb lift scale + gentle tactile roll along cord
   const activeBeadAnimStyle = useAnimatedStyle(() => {
     const p = pullProgress.value;
-    // Quadratic Bézier interpolation along (activePt -> midPt -> landingPt)
     const u = 1 - p;
     const x =
       u * u * geometry.activePt.x +
@@ -347,7 +346,6 @@ export const MisbahaStrand: React.FC<MisbahaStrandProps> = ({
       2 * u * p * geometry.midPt.y +
       p * p * geometry.landingPt.y;
 
-    // Slight lift when grabbed + subtle upward resistance on undo pull
     const scale = interpolate(
       p,
       [0, 0.25, 0.88, 1],
@@ -356,7 +354,6 @@ export const MisbahaStrand: React.FC<MisbahaStrandProps> = ({
     );
     const rollDeg = interpolate(p, [0, 1], [0, 14], Extrapolation.CLAMP);
 
-    // Feed-in cascade slide from previous upper slot
     const feedDy = cascadeSlide.value * (geometry.activePt.y - geometry.upperPts[4].y);
     const feedDx = cascadeSlide.value * (geometry.activePt.x - geometry.upperPts[4].x);
 
@@ -395,9 +392,7 @@ export const MisbahaStrand: React.FC<MisbahaStrandProps> = ({
   // Subtle golden contact glint at the collision point between active and lower stack
   const impactFlashStyle = useAnimatedStyle(() => ({
     opacity: impactFlash.value * 0.65,
-    transform: [
-      { scale: interpolate(impactFlash.value, [0, 1], [0.55, 1.35]) },
-    ],
+    transform: [{ scale: interpolate(impactFlash.value, [0, 1], [0.55, 1.35]) }],
   }));
 
   // Imamah + Golden Silk Tassel live pendulum physics pivoting from top cord entry
@@ -409,7 +404,6 @@ export const MisbahaStrand: React.FC<MisbahaStrandProps> = ({
 
   const tasselPendulumStyle = useAnimatedStyle(() => {
     const recoilY = impactCompression.value * 6.0;
-    // Pivot cleanly around the top cord entry of the wooden Imamah
     const halfH = imamahHeight / 2;
     return {
       transform: [
@@ -421,14 +415,12 @@ export const MisbahaStrand: React.FC<MisbahaStrandProps> = ({
   }, [imamahHeight]);
 
   // Compute bead numbers & kinds for visible slots
-  // Active bead is the next bead to be counted (count + 1)
   const activeBeadNumber = count + 1;
   const activeKind = getBeadKindForPosition(activeBeadNumber, strandMode);
 
-  // Upper beads sit waiting above the active bead: count+6 (top) down to count+2 (closest)
   const upperBeads = useMemo(() => {
     return geometry.upperPts.map((pt, idx) => {
-      const slotsAboveActive = UPPER_SLOTS.length - idx; // 5, 4, 3, 2, 1
+      const slotsAboveActive = UPPER_SLOTS.length - idx;
       const beadNumber = activeBeadNumber + slotsAboveActive;
       return {
         pt,
@@ -439,10 +431,9 @@ export const MisbahaStrand: React.FC<MisbahaStrandProps> = ({
     });
   }, [activeBeadNumber, geometry.upperPts, strandMode]);
 
-  // Lower beads are the most recently pulled beads resting on the Imamah
   const lowerBeads = useMemo(() => {
     return geometry.lowerPts.map((pt, idx) => {
-      const beadNumber = count - idx; // most recently pulled at idx 0
+      const beadNumber = count - idx;
       const seedIdx = beadNumber > 0 ? beadNumber : 100 + idx;
       return {
         pt,
@@ -455,7 +446,7 @@ export const MisbahaStrand: React.FC<MisbahaStrandProps> = ({
 
   return (
     <GestureDetector gesture={composedGesture}>
-      <View style={styles.stage} onLayout={handleLayout}>
+      <View style={styles.stage} onLayout={handleLayout} collapsable={false}>
         {/* Draped Braided Dark Cord */}
         <Svg
           width={stageSize.width}
@@ -463,7 +454,6 @@ export const MisbahaStrand: React.FC<MisbahaStrandProps> = ({
           style={StyleSheet.absoluteFill}
           pointerEvents="none"
         >
-          {/* Soft shadow cast by cord */}
           <Path
             d={geometry.cordPath}
             stroke={material.shadowColor}
@@ -472,7 +462,6 @@ export const MisbahaStrand: React.FC<MisbahaStrandProps> = ({
             fill="none"
             transform="translate(3, 4)"
           />
-          {/* Core dark braided cord */}
           <Path
             d={geometry.cordPath}
             stroke={material.cordColor}
@@ -480,7 +469,6 @@ export const MisbahaStrand: React.FC<MisbahaStrandProps> = ({
             strokeLinecap="round"
             fill="none"
           />
-          {/* Subtle twisted fiber highlight along the cord */}
           <Path
             d={geometry.cordPath}
             stroke={material.cordHighlight}

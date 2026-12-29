@@ -379,6 +379,25 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   thumbColor="#FFFFFF"
                 />
               </View>
+
+              <View style={[styles.toggleDivider, { backgroundColor: material.surfaceBorder }]} />
+
+              <View style={styles.toggleRow}>
+                <View style={styles.toggleText}>
+                  <Text style={[styles.toggleTitle, { color: material.textPrimary }]}>
+                    Auto Focus & Do Not Disturb
+                  </Text>
+                  <Text style={[styles.toggleSub, { color: material.textMuted }]}>
+                    Silence notifications while open & restore when you leave
+                  </Text>
+                </View>
+                <Switch
+                  value={settings.focusModeEnabled}
+                  onValueChange={(v) => onUpdateSettings({ focusModeEnabled: v })}
+                  trackColor={{ false: '#9E9388', true: material.accent }}
+                  thumbColor="#FFFFFF"
+                />
+              </View>
             </View>
           </ScrollView>
         </View>

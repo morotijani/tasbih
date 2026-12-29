@@ -14,6 +14,7 @@ export const DEFAULT_SETTINGS: TasbihSettings = {
   hapticsEnabled: true,
   hapticStrength: 'realistic',
   tapToPull: true,
+  focusModeEnabled: true,
 };
 
 export function getTodayDateKey(): string {

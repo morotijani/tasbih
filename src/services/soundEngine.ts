@@ -156,8 +156,30 @@ class SoundEngine {
     if (!player) return;
     try {
       player.volume = volume;
-      player.seekTo(0).catch(() => {});
-      player.play();
+      if (player.currentTime > 0.005) {
+        player
+          .seekTo(0)
+          .then(() => {
+            try {
+              player.play();
+            } catch {}
+          })
+          .catch(() => {
+            try {
+              player.play();
+            } catch {}
+          });
+      } else {
+        player.play();
+      }
+      // Pre-rewind quietly after the short clack finishes so the next hit is 0ms instant
+      setTimeout(() => {
+        try {
+          if (!player.playing) {
+            player.seekTo(0).catch(() => {});
+          }
+        } catch {}
+      }, 150);
     } catch {
       // Safe fallback
     }

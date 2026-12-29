@@ -1,17 +1,26 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AppState,
   Platform,
   Pressable,
   StyleSheet,
   Text,
   View,
 } from 'react-native';
+import {
+  activateKeepAwakeAsync,
+  deactivateKeepAwake,
+} from 'expo-keep-awake';
 import { LinearGradient } from 'expo-linear-gradient';
+import * as SplashScreen from 'expo-splash-screen';
 import { StatusBar } from 'expo-status-bar';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
+import { BrandSplash } from './src/components/BrandSplash';
 import { CompletionOverlay } from './src/components/CompletionOverlay';
+import { FocusGuideModal } from './src/components/FocusGuideModal';
 import {
+  FocusMoonIcon,
   HapticIcon,
   ResetIcon,
   SlidersIcon,
@@ -28,6 +37,12 @@ import {
   isSectionBoundary,
 } from './src/constants/dhikr';
 import { MATERIALS } from './src/constants/materials';
+import {
+  enableSystemDnd,
+  getFocusDndCapability,
+  hasSystemDndPermission,
+  restoreSystemDnd,
+} from './src/services/focusDnd';
 import {
   triggerBeadClackHaptic,
   triggerCompletionHaptic,
@@ -47,38 +62,104 @@ import {
 } from './src/services/storage';
 import { DailyStats, TasbihSettings } from './src/types/tasbih';
 
+// Hold native splash cleanly until persisted settings & audio hydrate
+SplashScreen.preventAutoHideAsync().catch(() => {});
+
 function TasbihScreen() {
   const [settings, setSettings] = useState<TasbihSettings>(DEFAULT_SETTINGS);
   const [count, setCount] = useState<number>(0);
+  const [appReady, setAppReady] = useState(false);
+  const [showSplash, setShowSplash] = useState(true);
   const [stats, setStats] = useState<DailyStats>({
     dateKey: getTodayDateKey(),
     totalBeadsToday: 0,
     completedFatimahToday: 0,
   });
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [focusModalOpen, setFocusModalOpen] = useState(false);
+  const [dndPermission, setDndPermission] = useState(false);
+  const [systemDndActive, setSystemDndActive] = useState(false);
   const [showCompletion, setShowCompletion] = useState(false);
   const [sectionToast, setSectionToast] = useState<string | null>(null);
   const [confirmReset, setConfirmReset] = useState(false);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const resetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const focusCapability = useMemo(() => getFocusDndCapability(), []);
 
   // Hydrate persisted state & warm up acoustic audio players
   useEffect(() => {
     soundEngine.init().catch(() => {});
 
-    Promise.all([loadSettings(), loadSessionCount(), loadDailyStats()]).then(
-      ([loadedSettings, loadedCount, loadedStats]) => {
+    Promise.all([loadSettings(), loadSessionCount(), loadDailyStats()])
+      .then(([loadedSettings, loadedCount, loadedStats]) => {
         setSettings(loadedSettings);
+        countRef.current = loadedCount;
         setCount(loadedCount);
         setStats(loadedStats);
-      }
-    );
+      })
+      .finally(() => {
+        setAppReady(true);
+        SplashScreen.hideAsync().catch(() => {});
+      });
 
     return () => {
       if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
       if (resetTimerRef.current) clearTimeout(resetTimerRef.current);
     };
   }, []);
+
+  // Automatic Focus & Do Not Disturb lifecycle:
+  // Engages screen keep-awake + system DND (on Android native builds) when open,
+  // and immediately restores the user's phone when switching away or closing the app.
+  useEffect(() => {
+    let active = true;
+
+    const engageFocus = async () => {
+      if (!settings.focusModeEnabled) {
+        deactivateKeepAwake('misbaha-focus').catch(() => {});
+        await restoreSystemDnd();
+        if (active) setSystemDndActive(false);
+        return;
+      }
+
+      activateKeepAwakeAsync('misbaha-focus').catch(() => {});
+      const granted = await hasSystemDndPermission();
+      if (!active) return;
+      setDndPermission(granted);
+
+      if (granted) {
+        const ok = await enableSystemDnd();
+        if (active) setSystemDndActive(ok);
+      } else {
+        setSystemDndActive(false);
+      }
+    };
+
+    const releaseFocus = async () => {
+      deactivateKeepAwake('misbaha-focus').catch(() => {});
+      await restoreSystemDnd();
+      if (active) setSystemDndActive(false);
+    };
+
+    if (AppState.currentState === 'active') {
+      engageFocus();
+    }
+
+    const sub = AppState.addEventListener('change', (nextState) => {
+      if (nextState === 'active') {
+        engageFocus();
+      } else {
+        releaseFocus();
+      }
+    });
+
+    return () => {
+      active = false;
+      sub.remove();
+      deactivateKeepAwake('misbaha-focus').catch(() => {});
+      restoreSystemDnd();
+    };
+  }, [settings.focusModeEnabled]);
 
   const material = MATERIALS[settings.materialId];
 
@@ -104,6 +185,7 @@ function TasbihScreen() {
 
         // Reset session cleanly when switching dhikr preset
         if (patch.presetId && patch.presetId !== prev.presetId) {
+          countRef.current = 0;
           setCount(0);
           setShowCompletion(false);
           saveSessionCount(0).catch(() => {});
@@ -118,9 +200,13 @@ function TasbihScreen() {
     triggerPickupTick(settings.hapticsEnabled);
   }, [settings.hapticsEnabled]);
 
+  const countRef = useRef(count);
+  countRef.current = count;
+
   const handleBeadPulled = useCallback(
     (wasMarker: boolean) => {
-      const nextCount = count + 1;
+      const nextCount = countRef.current + 1;
+      countRef.current = nextCount;
       const boundary = isSectionBoundary(
         nextCount,
         settings.fatimahTarget,
@@ -179,7 +265,6 @@ function TasbihScreen() {
       });
     },
     [
-      count,
       flashSectionToast,
       material.soundProfile,
       settings.fatimahTarget,
@@ -191,13 +276,14 @@ function TasbihScreen() {
   );
 
   const handleUndoBead = useCallback(() => {
-    if (count <= 0) return;
-    const next = count - 1;
+    if (countRef.current <= 0) return;
+    const next = countRef.current - 1;
+    countRef.current = next;
     setCount(next);
     setShowCompletion(false);
     saveSessionCount(next).catch(() => {});
     triggerPickupTick(settings.hapticsEnabled);
-  }, [count, settings.hapticsEnabled]);
+  }, [settings.hapticsEnabled]);
 
   const handleResetTap = useCallback(() => {
     if (count === 0) return;
@@ -209,6 +295,7 @@ function TasbihScreen() {
       return;
     }
     setConfirmReset(false);
+    countRef.current = 0;
     setCount(0);
     setShowCompletion(false);
     saveSessionCount(0).catch(() => {});
@@ -217,6 +304,7 @@ function TasbihScreen() {
 
   const handleStartNewRound = useCallback(() => {
     setShowCompletion(false);
+    countRef.current = 0;
     setCount(0);
     saveSessionCount(0).catch(() => {});
   }, []);
@@ -238,7 +326,11 @@ function TasbihScreen() {
       locations={[0, 0.55, 1]}
       style={styles.root}
     >
-      <StatusBar style={material.isDark ? 'light' : 'dark'} />
+      <StatusBar
+        style={material.isDark ? 'light' : 'dark'}
+        hidden={settings.focusModeEnabled && !showSplash}
+        animated
+      />
 
       <SafeAreaView style={styles.safeArea} edges={['top', 'bottom']}>
         {/* Top Minimal Header Bar */}
@@ -262,6 +354,38 @@ function TasbihScreen() {
           </Pressable>
 
           <View style={styles.topActions}>
+            <Pressable
+              onPress={() => setFocusModalOpen(true)}
+              hitSlop={8}
+              style={[
+                styles.iconBtn,
+                {
+                  backgroundColor: settings.focusModeEnabled
+                    ? material.accentSoft
+                    : material.surfaceCard,
+                  borderColor: settings.focusModeEnabled
+                    ? material.accent
+                    : material.surfaceBorder,
+                },
+              ]}
+              accessibilityLabel="Focus and Do Not Disturb"
+            >
+              <FocusMoonIcon
+                size={18}
+                color={
+                  settings.focusModeEnabled
+                    ? material.accent
+                    : material.textMuted
+                }
+                filled={settings.focusModeEnabled}
+              />
+              {systemDndActive && (
+                <View
+                  style={[styles.dndLiveDot, { backgroundColor: material.accent }]}
+                />
+              )}
+            </Pressable>
+
             <Pressable
               onPress={() =>
                 handleUpdateSettings({ soundEnabled: !settings.soundEnabled })
@@ -541,6 +665,20 @@ function TasbihScreen() {
         onUpdateSettings={handleUpdateSettings}
       />
 
+      {/* Focus & Automatic Do Not Disturb Sheet */}
+      <FocusGuideModal
+        visible={focusModalOpen}
+        material={material}
+        focusModeEnabled={settings.focusModeEnabled}
+        capability={focusCapability}
+        hasPermission={dndPermission}
+        systemDndActive={systemDndActive}
+        onToggleFocusMode={(enabled) =>
+          handleUpdateSettings({ focusModeEnabled: enabled })
+        }
+        onClose={() => setFocusModalOpen(false)}
+      />
+
       {/* Serene Completion Overlay */}
       <CompletionOverlay
         visible={showCompletion}
@@ -550,6 +688,15 @@ function TasbihScreen() {
         onStartNewRound={handleStartNewRound}
         onContinueFree={handleContinueFree}
       />
+
+      {/* Branded Animated Splash Screen */}
+      {showSplash && (
+        <BrandSplash
+          material={material}
+          ready={appReady}
+          onFinished={() => setShowSplash(false)}
+        />
+      )}
     </LinearGradient>
   );
 }
@@ -613,6 +760,15 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     alignItems: 'center',
     justifyContent: 'center',
+    position: 'relative',
+  },
+  dndLiveDot: {
+    position: 'absolute',
+    top: 6,
+    right: 6,
+    width: 6,
+    height: 6,
+    borderRadius: 3,
   },
   dhikrHeader: {
     alignItems: 'center',

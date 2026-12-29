@@ -152,3 +152,23 @@ export function CloseIcon({ size = 20, color }: IconProps) {
     </Svg>
   );
 }
+
+export function FocusMoonIcon({
+  size = 19,
+  color,
+  filled = false,
+}: IconProps & { filled?: boolean }) {
+  return (
+    <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+      <Path
+        d="M20.2 14.4A8.3 8.3 0 0 1 9.6 3.8a8.5 8.5 0 1 0 10.6 10.6Z"
+        stroke={color}
+        strokeWidth={1.8}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        fill={filled ? color : 'none'}
+        fillOpacity={filled ? 0.18 : 0}
+      />
+    </Svg>
+  );
+}
