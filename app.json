@@ -1,0 +1,32 @@
+{
+  "expo": {
+    "name": "Misbaha",
+    "slug": "tasbih",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "automatic",
+    "backgroundColor": "#FAF5EE",
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "com.tasbih.misbaha"
+    },
+    "android": {
+      "adaptiveIcon": {
+        "backgroundColor": "#FAF5EE",
+        "foregroundImage": "./assets/android-icon-foreground.png",
+        "backgroundImage": "./assets/android-icon-background.png",
+        "monochromeImage": "./assets/android-icon-monochrome.png"
+      },
+      "predictiveBackGestureEnabled": false,
+      "package": "com.tasbih.misbaha"
+    },
+    "web": {
+      "favicon": "./assets/favicon.png",
+      "bundler": "metro"
+    },
+    "plugins": [
+      "expo-audio"
+    ]
+  }
+}
