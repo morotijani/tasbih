@@ -13,6 +13,8 @@ export type MaterialId = 'olive' | 'amber' | 'onyx' | 'jade';
 
 export type HapticStrength = 'subtle' | 'realistic' | 'strong';
 
+export type VoiceLocale = 'en-US' | 'ar-SA';
+
 export type BeadKind = 'regular' | 'marker';
 
 export interface DhikrPhrase {
@@ -39,6 +41,8 @@ export interface TasbihSettings {
   hapticStrength: HapticStrength;
   tapToPull: boolean;
   focusModeEnabled: boolean;
+  voiceLocale: VoiceLocale;
+  voiceMatchAny: boolean;
 }
 
 export interface DailyStats {

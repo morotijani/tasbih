@@ -398,6 +398,70 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   thumbColor="#FFFFFF"
                 />
               </View>
+
+              <View style={[styles.toggleDivider, { backgroundColor: material.surfaceBorder }]} />
+
+              <View style={styles.toggleRow}>
+                <View style={styles.toggleText}>
+                  <Text style={[styles.toggleTitle, { color: material.textPrimary }]}>
+                    Voice Dhikr Language
+                  </Text>
+                  <Text style={[styles.toggleSub, { color: material.textMuted }]}>
+                    Recognition language when speaking phrases hands-free
+                  </Text>
+                </View>
+              </View>
+              <View style={styles.hapticStrengthRow}>
+                {(
+                  [
+                    { id: 'en-US', label: 'English · Translit' },
+                    { id: 'ar-SA', label: 'العربية · Arabic' },
+                  ] as const
+                ).map((opt) => {
+                  const active = settings.voiceLocale === opt.id;
+                  return (
+                    <Pressable
+                      key={opt.id}
+                      onPress={() => onUpdateSettings({ voiceLocale: opt.id })}
+                      style={[
+                        styles.strengthChip,
+                        {
+                          backgroundColor: active ? material.accent : 'transparent',
+                          borderColor: active ? material.accent : material.surfaceBorder,
+                        },
+                      ]}
+                    >
+                      <Text
+                        style={[
+                          styles.strengthChipText,
+                          { color: active ? '#FFFFFF' : material.textSecondary },
+                        ]}
+                      >
+                        {opt.label}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+
+              <View style={[styles.toggleDivider, { backgroundColor: material.surfaceBorder }]} />
+
+              <View style={styles.toggleRow}>
+                <View style={styles.toggleText}>
+                  <Text style={[styles.toggleTitle, { color: material.textPrimary }]}>
+                    Match Any Dhikr Phrase
+                  </Text>
+                  <Text style={[styles.toggleSub, { color: material.textMuted }]}>
+                    Off: matches current Tasbih Fatimah stage automatically
+                  </Text>
+                </View>
+                <Switch
+                  value={settings.voiceMatchAny}
+                  onValueChange={(v) => onUpdateSettings({ voiceMatchAny: v })}
+                  trackColor={{ false: '#9E9388', true: material.accent }}
+                  thumbColor="#FFFFFF"
+                />
+              </View>
             </View>
           </ScrollView>
         </View>

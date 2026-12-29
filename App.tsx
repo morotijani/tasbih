@@ -22,6 +22,7 @@ import { FocusGuideModal } from './src/components/FocusGuideModal';
 import {
   FocusMoonIcon,
   HapticIcon,
+  MicIcon,
   ResetIcon,
   SlidersIcon,
   UndoIcon,
@@ -29,8 +30,12 @@ import {
   VolumeOnIcon,
 } from './src/components/Icons';
 import { MiniLoopIndicator } from './src/components/MiniLoopIndicator';
-import { MisbahaStrand } from './src/components/MisbahaStrand';
+import {
+  MisbahaStrand,
+  MisbahaStrandHandle,
+} from './src/components/MisbahaStrand';
 import { SettingsModal } from './src/components/SettingsModal';
+import { VoiceListeningPill } from './src/components/VoiceListeningPill';
 import {
   computeTasbihProgress,
   FATIMAH_STAGES,
@@ -50,6 +55,12 @@ import {
   triggerPickupTick,
 } from './src/services/hapticEngine';
 import { soundEngine } from './src/services/soundEngine';
+import {
+  detectVoiceEngineMode,
+  voiceDhikrEngine,
+  VoiceEngineMode,
+} from './src/services/voiceDhikrEngine';
+import { resolveVoiceTarget } from './src/utils/dhikrVoiceMatcher';
 import {
   DEFAULT_SETTINGS,
   getTodayDateKey,
@@ -82,6 +93,15 @@ function TasbihScreen() {
   const [showCompletion, setShowCompletion] = useState(false);
   const [sectionToast, setSectionToast] = useState<string | null>(null);
   const [confirmReset, setConfirmReset] = useState(false);
+  const [voiceListening, setVoiceListening] = useState(false);
+  const [voiceMode, setVoiceMode] = useState<VoiceEngineMode>(() =>
+    detectVoiceEngineMode()
+  );
+  const [voiceLevel, setVoiceLevel] = useState(0);
+  const [voiceHeardFlash, setVoiceHeardFlash] = useState<string | null>(null);
+  const [voiceError, setVoiceError] = useState<string | null>(null);
+  const strandRef = useRef<MisbahaStrandHandle | null>(null);
+  const heardTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const resetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const focusCapability = useMemo(() => getFocusDndCapability(), []);
@@ -105,6 +125,8 @@ function TasbihScreen() {
     return () => {
       if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
       if (resetTimerRef.current) clearTimeout(resetTimerRef.current);
+      if (heardTimerRef.current) clearTimeout(heardTimerRef.current);
+      voiceDhikrEngine.stop().catch(() => {});
     };
   }, []);
 
@@ -150,6 +172,10 @@ function TasbihScreen() {
         engageFocus();
       } else {
         releaseFocus();
+        // Pause microphone listening cleanly whenever leaving the app
+        if (voiceDhikrEngine.isListening()) {
+          voiceDhikrEngine.stop().catch(() => {});
+        }
       }
     });
 
@@ -168,6 +194,78 @@ function TasbihScreen() {
       computeTasbihProgress(count, settings.presetId, settings.fatimahTarget),
     [count, settings.presetId, settings.fatimahTarget]
   );
+
+  // Keep latest voice-matching context in a ref so the continuous listener
+  // automatically tracks Tasbih Fatimah transitions (SubhanAllah -> Alhamdulillah -> Allahu Akbar)
+  const voiceTargetRef = useRef({
+    presetId: settings.presetId,
+    sectionIndex: progress.sectionIndex,
+    voiceMatchAny: settings.voiceMatchAny,
+    phraseLabel: progress.phrase.transliteration,
+    showCompletion,
+  });
+  voiceTargetRef.current = {
+    presetId: settings.presetId,
+    sectionIndex: progress.sectionIndex,
+    voiceMatchAny: settings.voiceMatchAny,
+    phraseLabel: progress.phrase.transliteration,
+    showCompletion,
+  };
+
+  // Auto-stop microphone cleanly upon completing the full Tasbih round
+  useEffect(() => {
+    if (showCompletion && voiceListening) {
+      voiceDhikrEngine.stop().catch(() => {});
+    }
+  }, [showCompletion, voiceListening]);
+
+  const startVoiceListening = useCallback(
+    async (localeOverride?: 'en-US' | 'ar-SA') => {
+      setVoiceError(null);
+      const locale = localeOverride ?? settings.voiceLocale;
+      await voiceDhikrEngine.start({
+        locale,
+        getTarget: () =>
+          resolveVoiceTarget(
+            voiceTargetRef.current.presetId,
+            voiceTargetRef.current.sectionIndex,
+            voiceTargetRef.current.voiceMatchAny
+          ),
+        onBeadTrigger: (heardText) => {
+          if (voiceTargetRef.current.showCompletion) return;
+          // Physically glide, clack, vibrate, and count the next bead!
+          strandRef.current?.pullBead();
+          const label = heardText
+            ? heardText.slice(0, 28)
+            : voiceTargetRef.current.phraseLabel;
+          setVoiceHeardFlash(label);
+          if (heardTimerRef.current) clearTimeout(heardTimerRef.current);
+          heardTimerRef.current = setTimeout(() => {
+            setVoiceHeardFlash(null);
+          }, 950);
+        },
+        onLevelChange: (lvl) => {
+          setVoiceLevel(lvl);
+        },
+        onStatusChange: ({ listening, mode, error }) => {
+          setVoiceListening(listening);
+          setVoiceMode(mode);
+          if (error) setVoiceError(error);
+        },
+      });
+    },
+    [settings.voiceLocale]
+  );
+
+  const toggleVoiceMode = useCallback(() => {
+    triggerPickupTick(settings.hapticsEnabled);
+    if (voiceListening) {
+      voiceDhikrEngine.stop().catch(() => {});
+      setVoiceError(null);
+    } else {
+      startVoiceListening().catch(() => {});
+    }
+  }, [settings.hapticsEnabled, startVoiceListening, voiceListening]);
 
   const flashSectionToast = useCallback((msg: string) => {
     setSectionToast(msg);
@@ -319,6 +417,14 @@ function TasbihScreen() {
     });
     triggerPickupTick(settings.hapticsEnabled);
   }, [handleUpdateSettings, settings.hapticsEnabled, settings.strandMode]);
+
+  const toggleVoiceLocaleQuick = useCallback(() => {
+    const nextLocale = settings.voiceLocale === 'en-US' ? 'ar-SA' : 'en-US';
+    handleUpdateSettings({ voiceLocale: nextLocale });
+    if (voiceListening) {
+      startVoiceListening(nextLocale).catch(() => {});
+    }
+  }, [handleUpdateSettings, settings.voiceLocale, startVoiceListening, voiceListening]);
 
   return (
     <LinearGradient
@@ -564,6 +670,7 @@ function TasbihScreen() {
 
           {/* The Tactile Curved Olive-Wood Misbaha Strand */}
           <MisbahaStrand
+            ref={strandRef}
             count={count}
             strandMode={settings.strandMode}
             material={material}
@@ -574,8 +681,25 @@ function TasbihScreen() {
             onUndoBead={handleUndoBead}
           />
 
+          {/* Live Voice Dhikr Listening Pill */}
+          <VoiceListeningPill
+            visible={voiceListening}
+            mode={voiceMode}
+            level={voiceLevel}
+            expectedPhrase={progress.phrase.transliteration}
+            heardFlash={voiceHeardFlash}
+            errorText={voiceError}
+            locale={settings.voiceLocale}
+            material={material}
+            onToggleLocale={toggleVoiceLocaleQuick}
+            onStop={() => {
+              setVoiceError(null);
+              voiceDhikrEngine.stop().catch(() => {});
+            }}
+          />
+
           {/* Subtle transition banner when crossing a 33-bead divider */}
-          {sectionToast && (
+          {sectionToast && !voiceListening && (
             <View
               pointerEvents="none"
               style={[
@@ -615,9 +739,36 @@ function TasbihScreen() {
             </Text>
           </Pressable>
 
-          <Text style={[styles.materialFooterLabel, { color: material.textMuted }]}>
-            {material.name}
-          </Text>
+          {/* Hands-Free Voice Recitation Toggle */}
+          <Pressable
+            onPress={toggleVoiceMode}
+            style={[
+              styles.voiceBtn,
+              {
+                backgroundColor: voiceListening
+                  ? material.accent
+                  : material.surfaceCard,
+                borderColor: voiceListening
+                  ? material.accent
+                  : material.surfaceBorder,
+              },
+            ]}
+            accessibilityLabel="Toggle voice dhikr counting"
+          >
+            <MicIcon
+              size={16}
+              color={voiceListening ? '#FFFFFF' : material.accent}
+              active={voiceListening}
+            />
+            <Text
+              style={[
+                styles.voiceBtnText,
+                { color: voiceListening ? '#FFFFFF' : material.textPrimary },
+              ]}
+            >
+              {voiceListening ? 'Listening…' : 'Speak'}
+            </Text>
+          </Pressable>
 
           <Pressable
             onPress={handleResetTap}
@@ -899,10 +1050,18 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: '600',
   },
-  materialFooterLabel: {
-    fontSize: 11,
-    fontWeight: '600',
-    letterSpacing: 0.8,
-    textTransform: 'uppercase',
+  voiceBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 16,
+    paddingVertical: 9,
+    borderRadius: 999,
+    borderWidth: 1.1,
+  },
+  voiceBtnText: {
+    fontSize: 12.5,
+    fontWeight: '700',
+    letterSpacing: 0.2,
   },
 });

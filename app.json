@@ -34,6 +34,13 @@
       "expo-audio",
       "./plugins/withFocusDnd",
       [
+        "expo-speech-recognition",
+        {
+          "microphonePermission": "Allow Misbaha to listen to your recited dhikr so beads pull and count hands-free.",
+          "speechRecognitionPermission": "Allow Misbaha to recognize recited dhikr phrases like SubhanAllah, Alhamdulillah, and Allahu Akbar."
+        }
+      ],
+      [
         "expo-splash-screen",
         {
           "image": "./assets/splash-logo.png",

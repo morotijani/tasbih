@@ -172,3 +172,45 @@ export function FocusMoonIcon({
     </Svg>
   );
 }
+
+export function MicIcon({
+  size = 19,
+  color,
+  active = false,
+}: IconProps & { active?: boolean }) {
+  return (
+    <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+      <Path
+        d="M12 3a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3Z"
+        stroke={color}
+        strokeWidth={1.8}
+        fill={active ? color : 'none'}
+        fillOpacity={active ? 0.24 : 0}
+      />
+      <Path
+        d="M19 11a7 7 0 0 1-14 0"
+        stroke={color}
+        strokeWidth={1.8}
+        strokeLinecap="round"
+      />
+      <Line
+        x1="12"
+        y1="18"
+        x2="12"
+        y2="21.5"
+        stroke={color}
+        strokeWidth={1.8}
+        strokeLinecap="round"
+      />
+      <Line
+        x1="9"
+        y1="21.5"
+        x2="15"
+        y2="21.5"
+        stroke={color}
+        strokeWidth={1.8}
+        strokeLinecap="round"
+      />
+    </Svg>
+  );
+}

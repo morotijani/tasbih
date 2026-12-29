@@ -1,4 +1,12 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, {
+  forwardRef,
+  useCallback,
+  useEffect,
+  useImperativeHandle,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { LayoutChangeEvent, StyleSheet, Text, View } from 'react-native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import Animated, {
@@ -17,6 +25,11 @@ import { BeadKind, StrandMode } from '../types/tasbih';
 import { buildStrandSvgPath, evaluateStrandCurve } from '../utils/beadGeometry';
 import { BeadSvg } from './BeadSvg';
 import { ImamahTasselSvg } from './ImamahTasselSvg';
+
+export interface MisbahaStrandHandle {
+  /** Programmatically pulls the active bead down along the cord (e.g. triggered by voice dhikr) */
+  pullBead: () => void;
+}
 
 interface MisbahaStrandProps {
   count: number;
@@ -54,16 +67,20 @@ function getBeadKindForPosition(beadNumber: number, strandMode: StrandMode): Bea
   return 'regular';
 }
 
-export const MisbahaStrand: React.FC<MisbahaStrandProps> = ({
-  count,
-  strandMode,
-  material,
-  tapToPull,
-  disabled = false,
-  onPickupTick,
-  onBeadPulled,
-  onUndoBead,
-}) => {
+export const MisbahaStrand = forwardRef<MisbahaStrandHandle, MisbahaStrandProps>(
+  (
+    {
+      count,
+      strandMode,
+      material,
+      tapToPull,
+      disabled = false,
+      onPickupTick,
+      onBeadPulled,
+      onUndoBead,
+    },
+    ref
+  ) => {
   const [stageSize, setStageSize] = useState({ width: 380, height: 480 });
   const [isGrabbed, setIsGrabbed] = useState(false);
 
@@ -253,6 +270,19 @@ export const MisbahaStrand: React.FC<MisbahaStrandProps> = ({
       }, durationMs);
     },
     [finalizeBeadLanding, pullProgress]
+  );
+
+  // Expose imperative bead pull so hands-free Voice Dhikr physically pulls and clacks each bead!
+  useImperativeHandle(
+    ref,
+    () => ({
+      pullBead: () => {
+        if (latestRef.current.disabled) return;
+        currentPullRef.current = 0;
+        commitBeadPull(340);
+      },
+    }),
+    [commitBeadPull]
   );
 
   // Stable Gesture instance created ONCE (empty deps + .runOnJS(true))
@@ -623,7 +653,7 @@ export const MisbahaStrand: React.FC<MisbahaStrandProps> = ({
       </View>
     </GestureDetector>
   );
-};
+});
 
 const styles = StyleSheet.create({
   stage: {
