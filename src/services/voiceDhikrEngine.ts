@@ -124,13 +124,17 @@ class VoiceDhikrEngine {
   private webRec: WebSpeechRecognitionInstance | null = null;
   private webResultIndexMatchCount = new Map<number, number>();
 
-  // Expo Go fallback: expo-audio live microphone metering cadence detector
+  // Expo Go fallback: calibrated Voice Cadence detector via expo-audio metering
   private recorder: AudioRecorder | null = null;
   private meterInterval: ReturnType<typeof setInterval> | null = null;
-  private noiseFloorDb = -46;
+  private noiseFloorDb = -42;
+  private calibrationSamples: number[] = [];
+  private isCalibrated = false;
+  private consecutiveOnsetFrames = 0;
+  private consecutiveQuietFrames = 0;
   private speechStartMs: number | null = null;
-  private silenceStartMs: number | null = null;
-  private clackIgnoreUntilMs = 0;
+  private peakDbDuringSpeech = -100;
+  private cooldownUntilMs = 0;
 
   isListening(): boolean {
     return this.active;
@@ -210,6 +214,12 @@ class VoiceDhikrEngine {
       }
     }
 
+    this.speechStartMs = null;
+    this.consecutiveOnsetFrames = 0;
+    this.consecutiveQuietFrames = 0;
+    this.calibrationSamples = [];
+    this.isCalibrated = false;
+
     this.config?.onLevelChange?.(0);
     this.config?.onStatusChange?.({
       listening: false,
@@ -218,13 +228,12 @@ class VoiceDhikrEngine {
     });
   }
 
-  private emitBeadTrigger(heardText?: string): void {
+  private emitBeadTrigger(heardText?: string, cooldownMs = 360): void {
     const now = Date.now();
-    // Anti-jitter guard: prevent accidental double-triggers within 340ms
-    if (now - this.lastTriggerMs < 340) return;
+    if (now - this.lastTriggerMs < 360) return;
     this.lastTriggerMs = now;
-    // Ignore speaker wood-clack echo in cadence mode for 340ms
-    this.clackIgnoreUntilMs = now + 340;
+    // Block acoustic/haptic feedback echo (bead animation + wood clack + motor buzz)
+    this.cooldownUntilMs = now + cooldownMs;
     this.config?.onBeadTrigger(heardText);
   }
 
@@ -262,7 +271,6 @@ class VoiceDhikrEngine {
             volumeChangeEventOptions: { enabled: true, intervalMillis: 110 },
           });
         } catch {
-          // Retry briefly if native recognizer was still stopping
           this.scheduleNativeRestart(400);
         }
       };
@@ -280,7 +288,6 @@ class VoiceDhikrEngine {
           }
 
           const target = this.config.getTarget();
-          // Check top alternatives to catch slight phonetic ASR variations
           let bestCount = 0;
           for (const r of results) {
             const c = countDhikrMatches(r.transcript ?? '', target);
@@ -293,7 +300,7 @@ class VoiceDhikrEngine {
             for (let i = 0; i < delta; i++) {
               setTimeout(() => {
                 if (this.active) this.emitBeadTrigger(primaryTranscript);
-              }, i * 360);
+              }, i * 380);
             }
           }
 
@@ -322,7 +329,6 @@ class VoiceDhikrEngine {
             this.stop();
             return;
           }
-          // Transient timeout / no-speech: quietly keep listening!
           this.scheduleNativeRestart(350);
         }
       );
@@ -406,7 +412,7 @@ class VoiceDhikrEngine {
           this.config.onTranscript?.(text.trim());
           this.config.onLevelChange?.(0.72);
           setTimeout(() => {
-            if (this.active) this.config?.onLevelChange?.(0.2);
+            if (this.active) this.config?.onLevelChange?.(0.18);
           }, 220);
 
           const matched = countDhikrMatches(text, target);
@@ -418,7 +424,7 @@ class VoiceDhikrEngine {
             for (let k = 0; k < delta; k++) {
               setTimeout(() => {
                 if (this.active) this.emitBeadTrigger(text.trim());
-              }, k * 360);
+              }, k * 380);
             }
           }
         }
@@ -462,7 +468,11 @@ class VoiceDhikrEngine {
   }
 
   // ---------------------------------------------------------------------------
-  // 3. Expo Go Built-In Fallback: Adaptive Voice Cadence via expo-audio Metering
+  // 3. Expo Go Built-In Fallback: Calibrated Voice Cadence via expo-audio Metering
+  //    - Calibrates to real room noise floor on start (first ~400ms)
+  //    - Requires a clear voice rise (+12 dB above room floor) AND drop back to quiet
+  //    - Flushes Android MediaRecorder peak buffer during a 720ms post-clack cooldown
+  //      so wooden clack audio & haptic vibration can NEVER self-trigger a loop
   // ---------------------------------------------------------------------------
   private async startCadenceMetering(): Promise<boolean> {
     if (!this.config) return false;
@@ -503,10 +513,14 @@ class VoiceDhikrEngine {
 
       this.recorder = recorder;
       this.active = true;
-      this.noiseFloorDb = -46;
+      this.noiseFloorDb = -42;
+      this.calibrationSamples = [];
+      this.isCalibrated = false;
+      this.consecutiveOnsetFrames = 0;
+      this.consecutiveQuietFrames = 0;
       this.speechStartMs = null;
-      this.silenceStartMs = null;
-      this.clackIgnoreUntilMs = Date.now() + 300;
+      this.peakDbDuringSpeech = -100;
+      this.cooldownUntilMs = 0;
 
       this.config.onStatusChange?.({
         listening: true,
@@ -517,52 +531,92 @@ class VoiceDhikrEngine {
       this.meterInterval = setInterval(() => {
         if (!this.active || !this.recorder || !this.config) return;
         const now = Date.now();
+        // Always read getStatus() every tick so Android flushes MediaRecorder.getMaxAmplitude()
         const status = this.recorder.getStatus();
-        const db = typeof status.metering === 'number' ? status.metering : -60;
+        const rawDb = typeof status.metering === 'number' ? status.metering : -65;
+        // Clamp extreme platform sentinels (-160 on silent iOS frames)
+        const db = Math.max(-70, Math.min(0, rawDb));
 
-        // Ignore brief echo window right after wooden bead clack plays
-        if (now < this.clackIgnoreUntilMs) {
+        // 1. Initial room noise calibration (~400ms / 6 samples)
+        if (!this.isCalibrated) {
+          this.calibrationSamples.push(db);
+          this.config.onLevelChange?.(0.1);
+          if (this.calibrationSamples.length >= 6) {
+            const sorted = [...this.calibrationSamples].sort((a, b) => a - b);
+            // Median ambient room level
+            this.noiseFloorDb = sorted[Math.floor(sorted.length / 2)];
+            this.isCalibrated = true;
+          }
+          return;
+        }
+
+        // 2. Post-trigger acoustic & haptic ringdown cooldown (720ms)
+        if (now < this.cooldownUntilMs) {
+          this.speechStartMs = null;
+          this.consecutiveOnsetFrames = 0;
+          this.consecutiveQuietFrames = 0;
+          this.peakDbDuringSpeech = -100;
           this.config.onLevelChange?.(0.12);
           return;
         }
 
-        // Normalize -58 dB .. -12 dB -> 0 .. 1 for live voice wave animation
-        const norm = Math.max(0, Math.min(1, (db + 58) / 44));
+        // Visual wave level relative to the calibrated room floor (calm when silent!)
+        const aboveFloor = Math.max(0, db - this.noiseFloorDb);
+        const norm = Math.max(0.06, Math.min(1, aboveFloor / 26));
         this.config.onLevelChange?.(norm);
 
-        const onsetThreshold = Math.max(-34, Math.min(-18, this.noiseFloorDb + 11));
-        const releaseThreshold = onsetThreshold - 5;
+        // Dynamic thresholds anchored to the actual room ambient floor
+        const onsetThreshold = Math.min(-4, this.noiseFloorDb + 12);
+        const releaseThreshold = Math.min(-9, this.noiseFloorDb + 6);
+        const requiredPeak = Math.min(-2, this.noiseFloorDb + 14);
 
         if (this.speechStartMs === null) {
-          // Track calm ambient room floor while silent
-          if (db < onsetThreshold - 2) {
-            this.noiseFloorDb = this.noiseFloorDb * 0.94 + db * 0.06;
+          // Idle: waiting for a distinct spoken dhikr phrase
+          if (db >= onsetThreshold) {
+            this.consecutiveOnsetFrames += 1;
+            this.peakDbDuringSpeech = Math.max(this.peakDbDuringSpeech, db);
+            // Require 2 consecutive ticks (~130ms) above threshold to reject stray clicks
+            if (this.consecutiveOnsetFrames >= 2) {
+              this.speechStartMs = now - 65;
+              this.consecutiveQuietFrames = 0;
+            }
           } else {
-            // Voice onset detected
-            this.speechStartMs = now;
-            this.silenceStartMs = null;
+            this.consecutiveOnsetFrames = 0;
+            this.peakDbDuringSpeech = -100;
+            // Continuously adapt room floor smoothly while idle
+            const alpha = db > this.noiseFloorDb ? 0.08 : 0.04;
+            this.noiseFloorDb = this.noiseFloorDb * (1 - alpha) + db * alpha;
           }
         } else {
-          // Currently inside a spoken dhikr phrase
-          if (db < releaseThreshold) {
-            if (this.silenceStartMs === null) {
-              this.silenceStartMs = now;
-            } else if (now - this.silenceStartMs >= 210) {
-              const spokenDuration = this.silenceStartMs - this.speechStartMs;
-              this.speechStartMs = null;
-              this.silenceStartMs = null;
+          // Inside a spoken phrase: wait for voice to clearly finish and drop back to silence
+          this.peakDbDuringSpeech = Math.max(this.peakDbDuringSpeech, db);
+          const elapsed = now - this.speechStartMs;
 
-              // Trigger bead pull if it lasted like a real spoken phrase (>= 150ms)
-              if (spokenDuration >= 150) {
-                this.emitBeadTrigger();
+          if (db < releaseThreshold) {
+            this.consecutiveQuietFrames += 1;
+            // 2 quiet frames (~130ms) after speech -> phrase finished!
+            if (this.consecutiveQuietFrames >= 2) {
+              const peak = this.peakDbDuringSpeech;
+              this.speechStartMs = null;
+              this.consecutiveOnsetFrames = 0;
+              this.consecutiveQuietFrames = 0;
+              this.peakDbDuringSpeech = -100;
+
+              if (elapsed >= 130 && elapsed <= 2600 && peak >= requiredPeak) {
+                // 720ms cooldown absorbs bead glide (105ms) + wood clack + haptic vibration
+                this.emitBeadTrigger(undefined, 720);
               }
             }
           } else {
-            this.silenceStartMs = null;
-            // If user chants continuously without long pauses (> 1.4s), gently count rhythmic beat
-            if (now - this.speechStartMs >= 1450) {
-              this.speechStartMs = now;
-              this.emitBeadTrigger();
+            this.consecutiveQuietFrames = 0;
+            // Safety guard: if sound stays flat/loud > 2.6s with no drop, it's steady
+            // background noise (e.g. AC/fan) — re-baseline noise floor & NEVER runaway-count!
+            if (elapsed > 2600) {
+              this.noiseFloorDb = this.noiseFloorDb * 0.5 + db * 0.5;
+              this.speechStartMs = null;
+              this.consecutiveOnsetFrames = 0;
+              this.consecutiveQuietFrames = 0;
+              this.peakDbDuringSpeech = -100;
             }
           }
         }
